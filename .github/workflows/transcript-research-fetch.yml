@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - research-youtube-transcript-20260820
+  pull_request:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
