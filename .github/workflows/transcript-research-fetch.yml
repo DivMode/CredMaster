@@ -38,6 +38,13 @@ jobs:
           print("IS_AUTO_GENERATED=" + str(payload.get("is_auto_generated")))
           print("TRANSCRIPT_SEGMENT_COUNT=" + str(len(transcript)))
           print("ATTRIBUTION=" + str(payload.get("attribution")))
+          if transcript:
+              first = transcript[0]
+              last = transcript[-1]
+              end_seconds = float(last.get("start", 0)) + float(last.get("duration", 0))
+              print("FIRST_SEGMENT=" + json.dumps(first, ensure_ascii=False))
+              print("LAST_SEGMENT=" + json.dumps(last, ensure_ascii=False))
+              print("TRANSCRIPT_END_SECONDS=" + str(end_seconds))
           print("---RELEVANT_SEGMENTS_05_30_TO_07_40---")
           selected = []
           for segment in transcript:
@@ -73,20 +80,76 @@ jobs:
           print("OEMBED_AUTHOR_URL=" + str(payload.get("author_url")))
           PY
 
-      - name: Fetch detailed YouTube metadata when available
-        continue-on-error: true
+      - name: Fetch detailed metadata from public player and mirrors
         shell: bash
         run: |
-          python -m pip install --quiet --disable-pip-version-check yt-dlp
-          yt-dlp --dump-single-json --skip-download --no-warnings "https://www.youtube.com/watch?v=grMkOEqj_uY" > /tmp/video-metadata.json
           python - <<'PY'
           import json
-          with open('/tmp/video-metadata.json', 'r', encoding='utf-8') as handle:
-              data = json.load(handle)
-          fields = [
-              'id', 'title', 'channel', 'uploader', 'upload_date',
-              'timestamp', 'duration', 'duration_string', 'webpage_url'
+          import urllib.request
+          import urllib.error
+
+          video_id = "grMkOEqj_uY"
+
+          def request_json(url, *, data=None, headers=None):
+              base_headers = {
+                  "User-Agent": "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+                  "Content-Type": "application/json",
+              }
+              if headers:
+                  base_headers.update(headers)
+              body = None if data is None else json.dumps(data).encode("utf-8")
+              req = urllib.request.Request(url, data=body, headers=base_headers)
+              with urllib.request.urlopen(req, timeout=45) as response:
+                  return json.load(response)
+
+          player_body = {
+              "context": {
+                  "client": {
+                      "clientName": "ANDROID",
+                      "clientVersion": "20.10.38",
+                      "androidSdkVersion": 30,
+                      "hl": "en",
+                      "gl": "US"
+                  }
+              },
+              "videoId": video_id,
+              "contentCheckOk": True,
+              "racyCheckOk": True
+          }
+
+          try:
+              player = request_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", data=player_body)
+              details = player.get("videoDetails") or {}
+              micro = ((player.get("microformat") or {}).get("playerMicroformatRenderer") or {})
+              print("PLAYER_TITLE=" + str(details.get("title")))
+              print("PLAYER_AUTHOR=" + str(details.get("author")))
+              print("PLAYER_LENGTH_SECONDS=" + str(details.get("lengthSeconds")))
+              print("PLAYER_PUBLISH_DATE=" + str(micro.get("publishDate")))
+              print("PLAYER_UPLOAD_DATE=" + str(micro.get("uploadDate")))
+              print("PLAYER_STATUS=" + str((player.get("playabilityStatus") or {}).get("status")))
+          except Exception as exc:
+              print("PLAYER_ERROR=" + repr(exc))
+
+          mirror_urls = [
+              f"https://pipedapi.adminforge.de/streams/{video_id}",
+              f"https://pipedapi.reallyaweso.me/streams/{video_id}",
+              f"https://pipedapi.leptons.xyz/streams/{video_id}",
+              f"https://yewtu.be/api/v1/videos/{video_id}",
+              f"https://inv.nadeko.net/api/v1/videos/{video_id}",
           ]
-          for field in fields:
-              print(f"YTDLP_{field.upper()}={data.get(field)}")
+          for url in mirror_urls:
+              try:
+                  data = request_json(url, headers={"User-Agent": "Mozilla/5.0"})
+                  title = data.get("title")
+                  duration = data.get("duration") or data.get("lengthSeconds")
+                  uploaded = data.get("uploadDate") or data.get("published") or data.get("publishedText")
+                  uploader = data.get("uploader") or data.get("author")
+                  print("MIRROR_SUCCESS_URL=" + url)
+                  print("MIRROR_TITLE=" + str(title))
+                  print("MIRROR_UPLOADER=" + str(uploader))
+                  print("MIRROR_DURATION=" + str(duration))
+                  print("MIRROR_UPLOAD=" + str(uploaded))
+                  break
+              except Exception as exc:
+                  print("MIRROR_ERROR=" + url + " :: " + repr(exc))
           PY
