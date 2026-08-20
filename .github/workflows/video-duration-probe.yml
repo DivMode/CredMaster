@@ -1,0 +1,111 @@
+name: Video Duration Probe
+
+on:
+  push:
+    branches:
+      - research-youtube-transcript-20260820
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  probe-duration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe YouTube embedded clients and HTML
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import re
+          import urllib.request
+
+          video_id = "grMkOEqj_uY"
+
+          def post_player(client):
+              body = {
+                  "context": {
+                      "client": client,
+                      "thirdParty": {"embedUrl": "https://www.google.com/"}
+                  },
+                  "videoId": video_id,
+                  "contentCheckOk": True,
+                  "racyCheckOk": True
+              }
+              req = urllib.request.Request(
+                  "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                  data=json.dumps(body).encode("utf-8"),
+                  headers={
+                      "User-Agent": client.get("userAgent", "Mozilla/5.0"),
+                      "Content-Type": "application/json",
+                      "Origin": "https://www.youtube.com",
+                      "Referer": f"https://www.youtube.com/embed/{video_id}",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=45) as response:
+                  return json.load(response)
+
+          clients = [
+              {"clientName":"WEB_EMBEDDED_PLAYER","clientVersion":"1.20260818.00.00","hl":"en","gl":"US","clientScreen":"EMBED","userAgent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128 Safari/537.36"},
+              {"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","hl":"en","gl":"US","clientScreen":"EMBED","userAgent":"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"},
+              {"clientName":"ANDROID_EMBEDDED_PLAYER","clientVersion":"20.10.38","androidSdkVersion":30,"hl":"en","gl":"US","clientScreen":"EMBED","userAgent":"com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"},
+              {"clientName":"IOS","clientVersion":"20.10.4","deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.0.0.22A3354","hl":"en","gl":"US","userAgent":"com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X;)"},
+          ]
+          for client in clients:
+              try:
+                  data = post_player(client)
+                  details = data.get("videoDetails") or {}
+                  micro = ((data.get("microformat") or {}).get("playerMicroformatRenderer") or {})
+                  status = data.get("playabilityStatus") or {}
+                  print("CLIENT=" + client["clientName"])
+                  print("STATUS=" + str(status.get("status")))
+                  print("REASON=" + str(status.get("reason")))
+                  print("TITLE=" + str(details.get("title")))
+                  print("AUTHOR=" + str(details.get("author")))
+                  print("LENGTH_SECONDS=" + str(details.get("lengthSeconds")))
+                  print("PUBLISH_DATE=" + str(micro.get("publishDate")))
+                  print("UPLOAD_DATE=" + str(micro.get("uploadDate")))
+              except Exception as exc:
+                  print("CLIENT=" + client["clientName"])
+                  print("CLIENT_ERROR=" + repr(exc))
+
+          for base in ["www.youtube.com", "www.youtube-nocookie.com"]:
+              url = f"https://{base}/embed/{video_id}"
+              req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128 Safari/537.36","Accept-Language":"en-US,en;q=0.9"})
+              with urllib.request.urlopen(req, timeout=45) as response:
+                  text = response.read().decode("utf-8", errors="replace")
+              print("EMBED_URL=" + url)
+              print("EMBED_LENGTH=" + str(len(text)))
+              patterns = {
+                  "lengthSeconds_plain": r'"lengthSeconds"\s*:\s*"?(\d+)',
+                  "lengthSeconds_escaped": r'\\"lengthSeconds\\"\s*:\s*\\"?(\d+)',
+                  "approxDurationMs_plain": r'"approxDurationMs"\s*:\s*"?(\d+)',
+                  "approxDurationMs_escaped": r'\\"approxDurationMs\\"\s*:\s*\\"?(\d+)',
+                  "videoDuration": r'"video_duration"\s*:\s*"?(\d+)',
+                  "datePublished": r'(?:datePublished|uploadDate|publishDate)[^0-9]{0,30}(20\d\d-[01]\d-[0-3]\d)',
+              }
+              for name, pattern in patterns.items():
+                  matches = re.findall(pattern, text, flags=re.I)
+                  print(name + "=" + json.dumps(matches[:20]))
+              for marker in ["grMkOEqj_uY", "videoDetails", "lengthSeconds", "approxDurationMs", "datePublished", "uploadDate"]:
+                  positions = [m.start() for m in re.finditer(re.escape(marker), text)][:3]
+                  print("MARKER_" + marker.upper().replace("-", "_") + "=" + json.dumps(positions))
+                  for pos in positions:
+                      snippet = re.sub(r"\s+", " ", text[max(0,pos-160):pos+360])
+                      print("SNIPPET_" + marker.upper().replace("-", "_") + "=" + snippet)
+          PY
+
+      - name: Try yt-dlp embedded clients
+        continue-on-error: true
+        shell: bash
+        run: |
+          python -m pip install --quiet --disable-pip-version-check yt-dlp
+          for client in web_embedded tv_embedded web_creator mweb; do
+            echo "YTDLP_CLIENT=$client"
+            yt-dlp --dump-single-json --skip-download --no-warnings --extractor-args "youtube:player_client=$client" "https://www.youtube.com/watch?v=grMkOEqj_uY" 2>&1 | head -c 20000 || true
+            echo
+          done
