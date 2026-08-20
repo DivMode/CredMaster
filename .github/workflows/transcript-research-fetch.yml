@@ -1,0 +1,89 @@
+name: Transcript Research Fetch
+
+on:
+  push:
+    branches:
+      - research-youtube-transcript-20260820
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fetch-caption-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch timestamped caption evidence
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          video_id = "grMkOEqj_uY"
+          endpoint = f"https://www.summynews.com/api.php?v={video_id}&format=json"
+          request = urllib.request.Request(endpoint, headers={"User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(request, timeout=60) as response:
+              payload = json.load(response)
+
+          transcript = payload.get("transcript") or []
+          print("CAPTION_SOURCE_URL=" + endpoint)
+          print("VIDEO_ID=" + str(payload.get("video_id")))
+          print("LANGUAGE=" + str(payload.get("language")))
+          print("LANGUAGE_NAME=" + str(payload.get("language_name")))
+          print("IS_AUTO_GENERATED=" + str(payload.get("is_auto_generated")))
+          print("TRANSCRIPT_SEGMENT_COUNT=" + str(len(transcript)))
+          print("ATTRIBUTION=" + str(payload.get("attribution")))
+          print("---RELEVANT_SEGMENTS_05_30_TO_07_40---")
+          selected = []
+          for segment in transcript:
+              start = float(segment.get("start", 0))
+              if 330 <= start <= 460:
+                  item = {
+                      "start": start,
+                      "duration": float(segment.get("duration", 0)),
+                      "text": str(segment.get("text", "")),
+                  }
+                  selected.append(item)
+                  print(json.dumps(item, ensure_ascii=False))
+          print("SELECTED_SEGMENT_COUNT=" + str(len(selected)))
+          if not selected:
+              raise SystemExit("No transcript segments found in target range")
+          PY
+
+      - name: Fetch public YouTube metadata
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.parse
+          import urllib.request
+
+          video_url = "https://www.youtube.com/watch?v=grMkOEqj_uY"
+          endpoint = "https://www.youtube.com/oembed?url=" + urllib.parse.quote(video_url, safe="") + "&format=json"
+          request = urllib.request.Request(endpoint, headers={"User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(request, timeout=60) as response:
+              payload = json.load(response)
+          print("OEMBED_TITLE=" + str(payload.get("title")))
+          print("OEMBED_AUTHOR_NAME=" + str(payload.get("author_name")))
+          print("OEMBED_AUTHOR_URL=" + str(payload.get("author_url")))
+          PY
+
+      - name: Fetch detailed YouTube metadata when available
+        continue-on-error: true
+        shell: bash
+        run: |
+          python -m pip install --quiet --disable-pip-version-check yt-dlp
+          yt-dlp --dump-single-json --skip-download --no-warnings "https://www.youtube.com/watch?v=grMkOEqj_uY" > /tmp/video-metadata.json
+          python - <<'PY'
+          import json
+          with open('/tmp/video-metadata.json', 'r', encoding='utf-8') as handle:
+              data = json.load(handle)
+          fields = [
+              'id', 'title', 'channel', 'uploader', 'upload_date',
+              'timestamp', 'duration', 'duration_string', 'webpage_url'
+          ]
+          for field in fields:
+              print(f"YTDLP_{field.upper()}={data.get(field)}")
+          PY
